@@ -12,7 +12,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from control import action
+from control import action, digest
 from harness.runner import HERE, reference_set_hash
 
 
@@ -99,6 +99,22 @@ class Consumer(unittest.TestCase):
             self.assertEqual(report["decision"], "error")
         cases, _ = action.controls(self.env["REFEREE_CONTROLS"])
         self.assertEqual(cases["known_pass/green.json"], {"colour": "green"})
+
+    def test_owner_digest_matches_git_snapshot(self):
+        root = self.custom()
+        before = (root / action.MANIFEST).read_bytes()
+        self.assertEqual(digest.digest(root / "reference_set"), json.loads(before)["reference_set_hash"])
+        self.assertEqual((root / action.MANIFEST).read_bytes(), before)
+        (root / "reference_set/known_pass/green.json").write_text('{"x":1,"x":2}')
+        with self.assertRaises(ValueError):
+            digest.digest(root / "reference_set")
+
+    def test_readme_example(self):
+        shutil.copyfile(HERE.parent / "examples/gate.py", "example.py")
+        self.commit()
+        self.env["REFEREE_CANDIDATE"] = "example.py"
+        with self.local_worker():
+            self.assertEqual(action.evaluate(self.env)["decision"], "approved")
 
     def test_custom_policy_passes(self):
         root = self.custom()
