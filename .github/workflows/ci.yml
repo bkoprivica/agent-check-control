@@ -85,3 +85,33 @@ jobs:
           test "$DIGEST" = "$(python3 -m control.review --print-hash)"
           jq -e '.decision == env.EXPECTED and .candidate_sha == env.COMMIT and
             .fixture_digest == env.DIGEST and .reviewer_sha == env.CONTROLS' "$REPORT"
+  publish-v02:
+    name: Publish v0.2.0 after the article revision
+    needs: [test, consumer, action]
+    if: >-
+      github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+      github.repository == 'bkoprivica/agent-check-control' &&
+      github.event.before == '4aba34be5964f2b68b45e2038ab563715b982229'
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - name: Publish the tested merge commit and verify the tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          repo="repos/$GITHUB_REPOSITORY"
+          test "$(gh api "$repo/commits/main" --jq .sha)" = "$GITHUB_SHA"
+          if gh api "$repo/git/ref/tags/v0.2.0" --silent 2>/dev/null; then
+            echo 'Refusing to reuse an existing release tag.'
+            exit 1
+          fi
+          gh api "$repo/contents/docs/v0.2.0.md?ref=$GITHUB_SHA" --jq .content | base64 -d > notes.md
+          test -s notes.md
+          printf '\nTested release commit [%s](https://github.com/%s/commit/%s) · [CI evidence](https://github.com/%s/actions/runs/%s)\n' \
+            "$GITHUB_SHA" "$GITHUB_REPOSITORY" "$GITHUB_SHA" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" >> notes.md
+          gh release create v0.2.0 --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "v0.2.0 · Mutation coverage and reusable GitHub Action" --notes-file notes.md
+          test "$(gh api "$repo/git/ref/tags/v0.2.0" --jq .object.sha)" = "$GITHUB_SHA"
