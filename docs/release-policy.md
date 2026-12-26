@@ -19,6 +19,7 @@ Each fixture contains exactly three fields. The runner validates them before eva
 | hotfix_no_approval | 1.4.4 | None | Yes | Fail | Urgency grants no exception |
 | approved_hotfix | 1.4.4 | alice | Yes | Pass | One approval suffices |
 | zero_version | 0.9.0 | alice | No | Fail | Major version is zero |
+| preview_hotfix | 0.9.0 | alice | Yes | Fail | A hotfix still requires a nonzero major version |
 
 ## Changing the rule
 

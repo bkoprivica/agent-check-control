@@ -1,7 +1,7 @@
-name: Demo tests
+name: Referee CI
 on:
   push:
-    branches: [main]
+    branches: [main, develop]
   pull_request:
 
 permissions:
@@ -23,3 +23,95 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
       - run: python -m unittest discover -s tests -v
+      - run: python -m control.mutations --check
+  consumer:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Test Docker decisions against a separate Git repository
+        env:
+          REFEREE_DOCKER: '1'
+        run: python3 -m unittest tests.test_action.Consumer.test_container_consumer -v
+  action:
+    name: Pinned Action · ${{ matrix.expected }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - file: safe
+            expected: approved
+            outcome: success
+          - file: strict
+            expected: needs_review
+            outcome: failure
+          - file: candidate
+            expected: rejected
+            outcome: failure
+          - file: absent
+            expected: error
+            outcome: failure
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Exercise the same SHA consumers install
+        id: verify
+        continue-on-error: true
+        uses: bkoprivica/agent-check-control@6da380da8a158a98f7041a763027e028889d1f66
+        with:
+          candidate: harness/checks/release_gate_${{ matrix.file }}.py
+      - name: Assert step outcome, report and outputs
+        if: always()
+        env:
+          ACTUAL: ${{ steps.verify.outputs.decision }}
+          EXPECTED: ${{ matrix.expected }}
+          OUTCOME: ${{ steps.verify.outcome }}
+          WANT: ${{ matrix.outcome }}
+          REPORT: ${{ steps.verify.outputs.report-path }}
+          DIGEST: ${{ steps.verify.outputs.fixture-digest }}
+          COMMIT: ${{ steps.verify.outputs.candidate-sha }}
+          CONTROLS: ${{ steps.verify.outputs.controls-sha }}
+        run: |
+          set -eu
+          test "$OUTCOME" = "$WANT"
+          test "$ACTUAL" = "$EXPECTED"
+          test "$COMMIT" = "$GITHUB_SHA"
+          test "$CONTROLS" = 6da380da8a158a98f7041a763027e028889d1f66
+          test "$DIGEST" = "$(python3 -m control.review --print-hash)"
+          jq -e '.decision == env.EXPECTED and .candidate_sha == env.COMMIT and
+            .fixture_digest == env.DIGEST and .reviewer_sha == env.CONTROLS' "$REPORT"
+  publish-v02:
+    name: Publish v0.2.0 after the article revision
+    needs: [test, consumer, action]
+    if: >-
+      github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+      github.repository == 'bkoprivica/agent-check-control' &&
+      github.event.before == '4aba34be5964f2b68b45e2038ab563715b982229'
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - name: Publish the tested merge commit and verify the tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          repo="repos/$GITHUB_REPOSITORY"
+          test "$(gh api "$repo/commits/main" --jq .sha)" = "$GITHUB_SHA"
+          if gh api "$repo/git/ref/tags/v0.2.0" --silent 2>/dev/null; then
+            echo 'Refusing to reuse an existing release tag.'
+            exit 1
+          fi
+          gh api "$repo/contents/docs/v0.2.0.md?ref=$GITHUB_SHA" --jq .content | base64 -d > notes.md
+          test -s notes.md
+          printf '\nTested release commit [%s](https://github.com/%s/commit/%s) · [CI evidence](https://github.com/%s/actions/runs/%s)\n' \
+            "$GITHUB_SHA" "$GITHUB_REPOSITORY" "$GITHUB_SHA" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" >> notes.md
+          gh release create v0.2.0 --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "v0.2.0 · Mutation coverage and reusable GitHub Action" --notes-file notes.md
+          test "$(gh api "$repo/git/ref/tags/v0.2.0" --jq .object.sha)" = "$GITHUB_SHA"

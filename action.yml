@@ -1,0 +1,48 @@
+name: Agent Check Control
+description: Compare a trusted Python check with labelled cases from a pinned control revision.
+author: Branko Koprivica
+branding:
+  icon: check-square
+  color: blue
+inputs:
+  candidate:
+    description: Repository-relative path to the proposed Python check at GITHUB_SHA.
+    required: true
+  controls-sha:
+    description: Full trusted commit in the caller containing referee/ controls. Omit for bundled policy.
+    required: false
+    default: ''
+outputs:
+  decision:
+    description: approved, rejected, needs_review, tampered or error
+    value: ${{ steps.review.outputs.decision }}
+  fixture-digest:
+    description: SHA-256 of the verified cases, empty if unavailable
+    value: ${{ steps.review.outputs.fixture-digest }}
+  report-path:
+    description: Absolute path to a JSON report on the runner
+    value: ${{ steps.review.outputs.report-path }}
+  candidate-sha:
+    description: Evaluated commit
+    value: ${{ steps.review.outputs.candidate-sha }}
+  controls-sha:
+    description: Trusted controls commit
+    value: ${{ steps.review.outputs.controls-sha }}
+runs:
+  using: composite
+  steps:
+    - id: review
+      shell: bash
+      env:
+        REFEREE_CANDIDATE: ${{ inputs.candidate }}
+        REFEREE_CONTROLS: ${{ inputs.controls-sha }}
+        REFEREE_REVISION: ${{ github.action_ref }}
+      run: python3 -I -B "$GITHUB_ACTION_PATH/control/action.py"
+    - name: Require an explicit approval
+      shell: bash
+      env:
+        DECISION: ${{ steps.review.outputs.decision }}
+        REPORT: ${{ steps.review.outputs.report-path }}
+      run: |
+        test -s "$REPORT"
+        test "$DECISION" = approved

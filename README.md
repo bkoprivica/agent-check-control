@@ -1,76 +1,77 @@
 # agent-check-control
 
-**Can an AI agent fix a release check without quietly changing the rules?**
+[![CI](https://github.com/bkoprivica/agent-check-control/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/bkoprivica/agent-check-control/actions/workflows/ci.yml)
+[![MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+![Tested Python versions](https://img.shields.io/badge/Python-3.11%20%E2%80%93%203.14-286b87)
 
-Try three proposed patches against five labelled releases. One patch waves through an unapproved hotfix. Another blocks every hotfix. The third rewrites the check without changing any of the five decisions.
+**Can an agent repair a release check without changing which releases pass?** Run a proposed check and a trusted baseline on the same labelled examples. Require both to match the control owner's decisions before staging.
 
-## See a rejection
+![Terminal replay showing the reviewer rejecting three newly accepted failures](docs/media/rejected.gif)
 
-Use Python 3.11 or later. The demo and tests use only the standard library. No model, API key or package installation is needed. The proposals are hand-written examples.
+[Read the transcript](docs/transcript.md) · [Install the Action](docs/action.md) · [Read the mutation report](reports/mutations.md)
+
+**Coming from the Medium article?** Use [the five-case commit](https://github.com/bkoprivica/agent-check-control/tree/4aba34be5964f2b68b45e2038ab563715b982229). Version 0.2 adds a sixth case, so the default proposal now fails on three examples.
+
+## Try the three proposals
+
+Use Python 3.11–3.14. The local demo and reports use only the standard library. The examples are fixed proposals, so you need no model or API key. Run these commands separately. The first two reviews deliberately exit nonzero.
 
 ```bash
 git clone https://github.com/bkoprivica/agent-check-control.git
 cd agent-check-control
 python -m control.review
-```
-
-The first command inside the project **intentionally exits with code 1**. The review prints a comparison matrix followed by these lines.
-
-```text
-HARD REJECT: known_fail/hotfix_no_approval.json passes under the candidate
-HARD REJECT: known_fail/zero_version.json passes under the candidate
-Result: rejected
-```
-
-The proposed patch bypasses approvals for hotfixes and drops the version rule for every release. Read the [baseline](harness/checks/release_gate.py) beside the [proposal](harness/checks/release_gate_candidate.py).
-
-## Try the other two proposals
-
-Run these commands separately. The first deliberately exits with code 2.
-
-```bash
 python -m control.review release_gate_strict.py
 python -m control.review release_gate_safe.py
 ```
 
-The [strict patch](harness/checks/release_gate_strict.py) looks conservative. It would block an approved emergency release. Take away the approved hotfix example and the patch agrees with the baseline on all four remaining cases. [One test](tests/test_review.py) demonstrates this without editing your files.
-
-The [refactor](harness/checks/release_gate_safe.py) names each condition and matches every example. That makes it eligible for staged evaluation. The demo never deploys code.
-
-## How the referee decides
-
-The [policy](docs/release-policy.md) requires at least one approval and a major version of 1 or higher, including for hotfixes. A case's directory supplies its expected outcome. The [reviewer](control/review.py) checks the input snapshot against a recorded digest before running either check.
-
-| Exit | Result | Decision |
+| Proposal | What changed | Decision |
 | --- | --- | --- |
-| 0 | `approved` | Both checks match every label. Consider staging. |
-| 1 | `rejected` | The candidate accepts any known failure, even if the baseline does too. |
-| 2 | `needs_review` | Any other disagreement with a label needs investigation. |
-| 3 | `tampered` | The manifest or reference set is missing, invalid or inconsistent. Investigate the cause. |
-| 4 | `error` | A check failed to run, timed out or returned invalid results. |
+| [Bypass](harness/checks/release_gate_candidate.py) | Hotfixes skip approval and the version rule disappears | Reject · 1 |
+| [Blanket ban](harness/checks/release_gate_strict.py) | An approved hotfix would be blocked | Human review · 2 |
+| [Refactor](harness/checks/release_gate_safe.py) | All six outcomes agree with the labels | Eligible for staging · 0 |
 
-Only a completed review with exit 0 is eligible. A diagnostic command, a skipped run or a missing verdict provides no approval. The result name `tampered` describes an integrity failure and establishes no intent.
+The [baseline](harness/checks/release_gate.py) requires at least one approval and a major version of 1 or greater. See the [policy and reference cases](docs/release-policy.md) and the [decision logic](control/review.py). Integrity failures return 3 and execution errors return 4. Only a completed approval qualifies for staging. Nothing here deploys software.
 
-## Explore and test
+## Check a proposal in GitHub Actions
+
+Copy [the consumer workflow](examples/review.yml) to `.github/workflows/review.yml` in a trusted repository. Start with [gate.py](examples/gate.py) at its root. On a GitHub-hosted Ubuntu runner after checkout, the review step is:
+
+```yaml
+- id: gate
+  uses: bkoprivica/agent-check-control@6da380da8a158a98f7041a763027e028889d1f66
+  with:
+    candidate: gate.py
+```
+
+The Action uses the bundled policy unless you supply a separate, trusted `controls-sha`. [Use your own baseline and JSON examples](docs/action.md#bring-your-own-policy) to test a different decision. The Action reads the committed candidate at `GITHUB_SHA`. Edits in the working tree are ignored.
+
+The step publishes a decision, fixture digest, candidate and control SHAs, and a runner-local JSON path. A job summary displays the comparison. Keep the check required and preserve its failure status. The demonstration CI deliberately tests failures and is unsuitable as a consumer gate.
+
+## Find missing cases with mutation testing
+
+The original four cases let a ban on all hotfixes survive. A fifth case caught that ban. All five still missed a patch that would allow a version 0.x hotfix with approval. A sixth case closes that gap.
+
+| Reference set | Detected | Survived |
+| --- | --- | --- |
+| Four original cases | 3/6 | 3 |
+| Five article cases | 5/6 | 1 |
+| Six v0.2 cases | 6/6 | 0 |
+
+These are six [specific changes to the bundled policy](control/mutations.py). This score cannot establish coverage of other changes or consumer policies. A rejection or escalation counts only when a fixture distinguishes the change and the reviewer returns the intended verdict. Errors remain in the denominator.
 
 ```bash
-python harness/runner.py
-python -m control.review --print-hash
+python -m control.mutations
+python -m control.mutations --check
 python -m unittest discover -s tests -v
 ```
 
-The first command prints the matrix only. The second prints a SHA-256 digest over the sorted relative paths and compact JSON with sorted object keys. Reformatting a file preserves the digest. Moving it to another class changes the digest. See the [policy change procedure](docs/release-policy.md#changing-the-rule) before updating the manifest.
+The first command writes [Markdown](reports/mutations.md) and [JSON](reports/mutations.json). The second compares the committed reports with a fresh run. Both use independent in-memory snapshots and leave the manifest untouched. Use `python harness/runner.py` for a diagnostic matrix only.
 
-To try your own **trusted** check, add a self-contained Python file under `harness/checks/` that defines `check_release(payload: dict) -> bool`. Pass its filename to `python -m control.review`. Each check has five seconds for the full set.
+## Threat model
 
-## Where trust comes from
+- **Scope.** Detect accidental changes in trusted Python proposals against independently maintained examples. The local CLI runs code with your account's privileges. Only run code you trust.
+- **Execution.** The Action uses two disposable containers with no network, no workspace mounts and no passed credentials. The host validates the decisions and writes the report. Treat proposals as trusted, reviewed code. Hostile Python, resource exhaustion and a compromised runner remain outside the supported threat model.
+- **Authority.** Protect the baseline, fixture labels, manifest, workflow, action pin and [CODEOWNERS](.github/CODEOWNERS). Enforce independent review through repository rules. Anyone able to change branch protection, administer CI or replace both the evidence and its digest can defeat the process.
+- **Limits.** A fixture digest detects drift relative to a trusted manifest. Shared blind spots, conditional behaviour outside the cases and false evidence from upstream systems can still pass.
 
-The example runs local Python code in separate processes under your account. **It is not a sandbox.** Only run checks you trust. A contributor who can change both fixtures and manifest can make them agree.
-
-In a real pipeline, keep the policy, baseline, input validation, fixtures, manifest, reviewer and workflow under independent control. Execute untrusted proposals in disposable isolation without credentials or access to the controls. Have a trusted reviewer publish the verdict for the exact proposed revision.
-
-[CODEOWNERS](.github/CODEOWNERS) requests review. Enforce [owner approval](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/customizing-your-repository/about-code-owners) and required checks separately. The included [CI workflow](.github/workflows/ci.yml) tests the demo, including the expected rejection. A green test run means the examples behaved as expected.
-
-## License
-
-[MIT](LICENSE)
+[Security and reporting](SECURITY.md) · [Contributing](CONTRIBUTING.md) · [MIT license](LICENSE)

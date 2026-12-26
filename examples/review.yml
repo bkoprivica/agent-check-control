@@ -1,0 +1,18 @@
+name: Review release check
+on:
+  push:
+    branches: [reviewed-checks]
+permissions:
+  contents: read
+jobs:
+  referee:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - id: gate
+        uses: bkoprivica/agent-check-control@6da380da8a158a98f7041a763027e028889d1f66
+        with:
+          candidate: gate.py
