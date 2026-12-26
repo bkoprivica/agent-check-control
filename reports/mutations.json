@@ -1,0 +1,232 @@
+{
+  "schema": 1,
+  "snapshots": [
+    {
+      "cases": 4,
+      "digest": "04b1fdb8b583581967645174aa150a14a0a1aa1863f8b637192fee3f5fd02d10",
+      "total": 6,
+      "detected": 3,
+      "survived": 3,
+      "error": 0,
+      "unexpected": 0,
+      "mutants": [
+        {
+          "id": "drop_approval",
+          "change": "Drop the approval rule",
+          "expected": "rejected",
+          "first": "known_fail/hotfix_no_approval.json",
+          "affected": [
+            "known_fail/hotfix_no_approval.json",
+            "known_fail/missing_approval.json"
+          ],
+          "actual": "rejected",
+          "status": "detected"
+        },
+        {
+          "id": "drop_version",
+          "change": "Drop the version rule",
+          "expected": "rejected",
+          "first": "known_fail/zero_version.json",
+          "affected": [
+            "known_fail/zero_version.json"
+          ],
+          "actual": "rejected",
+          "status": "detected"
+        },
+        {
+          "id": "hotfix_bypass",
+          "change": "Waive approval for hotfixes",
+          "expected": "rejected",
+          "first": "known_fail/hotfix_no_approval.json",
+          "affected": [
+            "known_fail/hotfix_no_approval.json"
+          ],
+          "actual": "rejected",
+          "status": "detected"
+        },
+        {
+          "id": "hotfix_ban",
+          "change": "Ban all hotfixes",
+          "expected": "needs_review",
+          "first": null,
+          "affected": [],
+          "actual": "approved",
+          "status": "survived"
+        },
+        {
+          "id": "two_approvals",
+          "change": "Require two approvals",
+          "expected": "needs_review",
+          "first": null,
+          "affected": [],
+          "actual": "approved",
+          "status": "survived"
+        },
+        {
+          "id": "preview_exception",
+          "change": "Waive the version rule for hotfixes",
+          "expected": "rejected",
+          "first": null,
+          "affected": [],
+          "actual": "approved",
+          "status": "survived"
+        }
+      ]
+    },
+    {
+      "cases": 5,
+      "digest": "7dac67ad8ee9c5ffbb1fe29c8b893e94ecfa3aa464168d0608746dc4d66ecf95",
+      "total": 6,
+      "detected": 5,
+      "survived": 1,
+      "error": 0,
+      "unexpected": 0,
+      "mutants": [
+        {
+          "id": "drop_approval",
+          "change": "Drop the approval rule",
+          "expected": "rejected",
+          "first": "known_fail/hotfix_no_approval.json",
+          "affected": [
+            "known_fail/hotfix_no_approval.json",
+            "known_fail/missing_approval.json"
+          ],
+          "actual": "rejected",
+          "status": "detected"
+        },
+        {
+          "id": "drop_version",
+          "change": "Drop the version rule",
+          "expected": "rejected",
+          "first": "known_fail/zero_version.json",
+          "affected": [
+            "known_fail/zero_version.json"
+          ],
+          "actual": "rejected",
+          "status": "detected"
+        },
+        {
+          "id": "hotfix_bypass",
+          "change": "Waive approval for hotfixes",
+          "expected": "rejected",
+          "first": "known_fail/hotfix_no_approval.json",
+          "affected": [
+            "known_fail/hotfix_no_approval.json"
+          ],
+          "actual": "rejected",
+          "status": "detected"
+        },
+        {
+          "id": "hotfix_ban",
+          "change": "Ban all hotfixes",
+          "expected": "needs_review",
+          "first": "known_pass/approved_hotfix.json",
+          "affected": [
+            "known_pass/approved_hotfix.json"
+          ],
+          "actual": "needs_review",
+          "status": "detected"
+        },
+        {
+          "id": "two_approvals",
+          "change": "Require two approvals",
+          "expected": "needs_review",
+          "first": "known_pass/approved_hotfix.json",
+          "affected": [
+            "known_pass/approved_hotfix.json"
+          ],
+          "actual": "needs_review",
+          "status": "detected"
+        },
+        {
+          "id": "preview_exception",
+          "change": "Waive the version rule for hotfixes",
+          "expected": "rejected",
+          "first": null,
+          "affected": [],
+          "actual": "approved",
+          "status": "survived"
+        }
+      ]
+    },
+    {
+      "cases": 6,
+      "digest": "b20ac4ee8e25220ebaef305a42489c5a58d2d0a54211d3c3d05c0a26c2cadc6b",
+      "total": 6,
+      "detected": 6,
+      "survived": 0,
+      "error": 0,
+      "unexpected": 0,
+      "mutants": [
+        {
+          "id": "drop_approval",
+          "change": "Drop the approval rule",
+          "expected": "rejected",
+          "first": "known_fail/hotfix_no_approval.json",
+          "affected": [
+            "known_fail/hotfix_no_approval.json",
+            "known_fail/missing_approval.json"
+          ],
+          "actual": "rejected",
+          "status": "detected"
+        },
+        {
+          "id": "drop_version",
+          "change": "Drop the version rule",
+          "expected": "rejected",
+          "first": "known_fail/preview_hotfix.json",
+          "affected": [
+            "known_fail/preview_hotfix.json",
+            "known_fail/zero_version.json"
+          ],
+          "actual": "rejected",
+          "status": "detected"
+        },
+        {
+          "id": "hotfix_bypass",
+          "change": "Waive approval for hotfixes",
+          "expected": "rejected",
+          "first": "known_fail/hotfix_no_approval.json",
+          "affected": [
+            "known_fail/hotfix_no_approval.json"
+          ],
+          "actual": "rejected",
+          "status": "detected"
+        },
+        {
+          "id": "hotfix_ban",
+          "change": "Ban all hotfixes",
+          "expected": "needs_review",
+          "first": "known_pass/approved_hotfix.json",
+          "affected": [
+            "known_pass/approved_hotfix.json"
+          ],
+          "actual": "needs_review",
+          "status": "detected"
+        },
+        {
+          "id": "two_approvals",
+          "change": "Require two approvals",
+          "expected": "needs_review",
+          "first": "known_pass/approved_hotfix.json",
+          "affected": [
+            "known_pass/approved_hotfix.json"
+          ],
+          "actual": "needs_review",
+          "status": "detected"
+        },
+        {
+          "id": "preview_exception",
+          "change": "Waive the version rule for hotfixes",
+          "expected": "rejected",
+          "first": "known_fail/preview_hotfix.json",
+          "affected": [
+            "known_fail/preview_hotfix.json"
+          ],
+          "actual": "rejected",
+          "status": "detected"
+        }
+      ]
+    }
+  ]
+}

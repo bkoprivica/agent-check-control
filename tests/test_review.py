@@ -30,16 +30,16 @@ class Examples(unittest.TestCase):
     def test_rejects_both_relaxations(self):
         result = cli()
         self.assertEqual(result.returncode, 1, result.stderr)
-        self.assertEqual(result.stdout.count("FLIPPED"), 2)
-        self.assertEqual(result.stdout.count("HARD REJECT:"), 2)
-        for name in ("hotfix_no_approval.json", "zero_version.json"):
+        self.assertEqual(result.stdout.count("FLIPPED"), 3)
+        self.assertEqual(result.stdout.count("HARD REJECT:"), 3)
+        for name in ("hotfix_no_approval.json", "zero_version.json", "preview_hotfix.json"):
             self.assertIn("HARD REJECT: known_fail/" + name, result.stdout)
         self.assertIn("Result: rejected", result.stdout)
 
     def test_refactor_is_eligible(self):
         result = cli(SAFE)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stdout.count("-> SAME"), 5)
+        self.assertEqual(result.stdout.count("-> SAME"), 6)
         self.assertIn("Result: approved", result.stdout)
 
     def test_banning_hotfixes_requires_review(self):
@@ -96,6 +96,7 @@ class Labels(unittest.TestCase):
 
     def test_fifth_fixture_exposes_overcorrection(self):
         cases = runner.snapshot()
+        del cases["known_fail/preview_hotfix.json"]
         old = runner.run_suite(runner.BASELINE, cases)
         new = runner.run_suite(STRICT, cases)
         self.assertEqual(self.decide(old, new), "needs_review")
