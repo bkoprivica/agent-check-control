@@ -17,11 +17,15 @@ LABELS = {"known_pass": True, "known_fail": False}
 TIMEOUT_SECONDS = 5
 
 
+class DuplicateKeyError(ValueError):
+    """Let callers report a duplicate without exposing the key itself."""
+
+
 def unique_keys(pairs):
     result = {}
     for key, value in pairs:
         if key in result:
-            raise ValueError(f"duplicate JSON key: {key}")
+            raise DuplicateKeyError(f"duplicate JSON key: {key}")
         result[key] = value
     return result
 
