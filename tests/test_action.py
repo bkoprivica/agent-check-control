@@ -109,6 +109,48 @@ class Consumer(unittest.TestCase):
         with self.assertRaises(ValueError):
             digest.digest(root / "reference_set")
 
+    def test_digest_cli_reports_invalid_fixtures_without_printing_data(self):
+        root = self.custom()
+        manifest = root / action.MANIFEST
+        before = manifest.read_bytes()
+        cases = (root / "reference_set").resolve()
+        fixture = cases / "known_pass/green.json"
+
+        def run():
+            return subprocess.run(
+                [sys.executable, "-m", "control.digest", str(cases)], cwd=HERE.parent,
+                capture_output=True, text=True, timeout=10,
+            )
+
+        def rejected(location, reason):
+            result = run()
+            self.assertEqual(result.returncode, 1)
+            self.assertEqual(result.stdout, "")
+            self.assertIn(location, result.stderr)
+            self.assertIn(reason, result.stderr)
+            self.assertNotIn("Traceback", result.stderr)
+            self.assertNotIn("private_key", result.stderr)
+            self.assertNotIn("private_value", result.stderr)
+            self.assertEqual(manifest.read_bytes(), before)
+
+        result = run()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout), json.loads(before))
+        self.assertEqual(manifest.read_bytes(), before)
+
+        fixture.write_text('{"private_key":"private_value",\n"more": ]}', encoding="utf-8")
+        rejected("known_pass/green.json", "line 2, column 9")
+        fixture.write_text('{"private_key":"private_value","private_key":2}', encoding="utf-8")
+        rejected("known_pass/green.json", "duplicate JSON key")
+        fixture.write_bytes(b'{"private_key":"\xff"}')
+        rejected("known_pass/green.json", "invalid UTF-8")
+        fixture.write_text('{"private_key":NaN}', encoding="utf-8")
+        rejected("known_pass/green.json", "non-finite number")
+        fixture.unlink()
+        rejected("known_pass", "empty")
+        fixture.parent.rmdir()
+        rejected("known_pass", "missing")
+
     def test_readme_example(self):
         shutil.copyfile(HERE.parent / "examples/gate.py", "example.py")
         self.commit()
