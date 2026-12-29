@@ -1,6 +1,8 @@
 """Create separate Git repositories. Run real Docker workers when REFEREE_DOCKER=1."""
 
 from contextlib import contextmanager, redirect_stdout
+from dataclasses import replace
+from hashlib import sha256
 import io
 import json
 import os
@@ -9,10 +11,14 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
 from control import action, digest
+from control.authority import Controls, Request, Result
+from control.mutations import ARTICLE_DIGEST, SIXTH
+from control.sqlite_registry import SQLiteRegistry
 from harness.runner import HERE, reference_set_hash
 
 
@@ -116,6 +122,19 @@ class Consumer(unittest.TestCase):
         with self.local_worker():
             self.assertEqual(action.evaluate(self.env)["decision"], "approved")
 
+    def assert_stages_custom_policy(self, report):
+        cases, baseline = action.controls(self.env["REFEREE_CONTROLS"])
+        controls = Controls(self.env["REFEREE_REVISION"], self.env["REFEREE_CONTROLS"],
+                            sha256(baseline.encode()).hexdigest(), reference_set_hash(cases),
+                            action.IMAGE, tuple(sorted(cases)))
+        registry = SQLiteRegistry.create("registry.db", "witness.db", controls)
+        source = Path("custom.py").read_bytes()
+        req = Request("example", "new", "worker", "owner", "test/repo", "staging", 1,
+                      controls, self.env["GITHUB_SHA"], "custom.py", sha256(source).hexdigest())
+        registry.issue(req, report, expires_at=int(time.time()) + 600)
+        self.assertEqual(registry.stage(req, source), Result.COMMITTED)
+        self.assertEqual(registry.staged(req.target), source)
+
     def test_custom_policy_passes(self):
         root = self.custom()
         shutil.copyfile(root / action.CHECK, "custom.py")
@@ -125,6 +144,7 @@ class Consumer(unittest.TestCase):
             report = action.evaluate(self.env)
         self.assertEqual(report["decision"], "approved", report)
         self.assertEqual(len(report["matrix"]), 2)
+        self.assert_stages_custom_policy(report)
 
     def test_changed_fixture_blocks_before_execution(self):
         root = self.custom()
@@ -143,6 +163,46 @@ class Consumer(unittest.TestCase):
                 self.assertIn(action.evaluate(dict(self.env, **{key: value}))["decision"],
                               ("tampered", "error"))
                 run.assert_not_called()
+
+    def test_restored_article_controls_reproduce_an_obsolete_approval(self):
+        # The same candidate commit passes five cases and fails the sixth.
+        root = Path("referee")
+        shutil.copytree(HERE / "reference_set", root / "reference_set")
+        (root / "checks").mkdir()
+        shutil.copyfile(HERE / action.CHECK, root / action.CHECK)
+        shutil.copyfile(HERE / action.MANIFEST, root / action.MANIFEST)
+        six = self.commit()
+        (root / "reference_set" / SIXTH).unlink()
+        (root / action.MANIFEST).write_text(json.dumps({"reference_set_hash": ARTICLE_DIGEST}))
+        five = self.commit()
+        source = (b'def check_release(p):\n'
+                  b'    return bool(p["approvals"]) and (p["hotfix"] or not p["version"].startswith("0."))\n')
+        Path("waiver.py").write_bytes(source)
+        sha = self.commit()
+        self.env["REFEREE_CANDIDATE"] = "waiver.py"
+
+        def controls(rev):
+            cases, baseline = action.controls(rev)
+            return Controls(self.env["REFEREE_REVISION"], rev, sha256(baseline.encode()).hexdigest(),
+                            reference_set_hash(cases), action.IMAGE, tuple(sorted(cases)))
+
+        with self.local_worker():
+            old = action.evaluate(dict(self.env, REFEREE_CONTROLS=five))
+            current = action.evaluate(dict(self.env, REFEREE_CONTROLS=six))
+        self.assertEqual((old["decision"], current["decision"]), ("approved", "rejected"))
+        self.assertEqual(old["candidate_sha"], current["candidate_sha"])
+        registry = SQLiteRegistry.create("registry.db", "witness.db", controls(five))
+        req = Request("op", "grant", "worker", "owner", "test/repo", "staging", 1,
+                      controls(five), sha, "waiver.py", sha256(source).hexdigest())
+        expiry = int(time.time()) + 600
+        registry.issue(req, old, expires_at=expiry)
+        registry.activate(controls(six), expected_generation=1)
+        self.assertEqual(registry.stage(req, source), Result.DENIED)
+        new = replace(req, generation=2, controls=controls(six), grant="new")
+        for report in (old, current):
+            with self.assertRaises(ValueError):
+                registry.issue(new, report, expires_at=expiry)
+        self.assertIsNone(registry.staged(req.target))
 
     def test_wrong_checkout(self):
         before = self.commit()
@@ -185,3 +245,4 @@ class Consumer(unittest.TestCase):
         self.env["REFEREE_CANDIDATE"] = "custom.py"
         report = action.evaluate(self.env)
         self.assertEqual(report["decision"], "approved", report)
+        self.assert_stages_custom_policy(report)

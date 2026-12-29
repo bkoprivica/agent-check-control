@@ -1,0 +1,85 @@
+"""Run the trusted refactor locally, then restore a revoked staging grant."""
+
+from dataclasses import replace
+from hashlib import sha256
+from pathlib import Path
+import shutil
+import subprocess
+from tempfile import TemporaryDirectory
+import time
+
+from control.authority import Controls, Hold, Request, Result
+from control.review import classify, verified_cases
+from control.sqlite_registry import SQLiteRegistry
+from harness.runner import BASELINE, CHECKS, HERE, expected, reference_set_hash, run_suite
+
+
+def review_refactor():
+    """Build schema-1 evidence from the bundled examples on a trusted checkout."""
+    root = HERE.parent
+    if subprocess.check_output(
+        ["git", "status", "--porcelain", "--", "control", "harness"], cwd=root
+    ):
+        raise RuntimeError("run the demo with a clean control and harness checkout")
+    sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True).strip()
+    name = "release_gate_safe.py"
+    candidate = CHECKS / name
+    source = candidate.read_bytes()
+    cases = verified_cases()
+    controls = Controls(sha, sha, sha256((CHECKS / BASELINE).read_bytes()).hexdigest(),
+                        reference_set_hash(cases), "local-trusted-python", tuple(sorted(cases)))
+    request = Request("operation-1", "grant-1", "release-worker", "control-owner",
+                      "local/example", "staging", 1, controls, sha,
+                      candidate.relative_to(root).as_posix(), sha256(source).hexdigest())
+    old, new = run_suite(BASELINE, cases), run_suite(name, cases)
+    report = dict(schema=1, decision=classify(old, new), reviewer_sha=sha, controls_sha=sha,
+                  candidate_sha=sha, candidate_path=request.candidate_path,
+                  candidate_sha256=sha256(source).hexdigest(), image=controls.image,
+                  baseline_sha256=controls.baseline_sha256, fixture_digest=reference_set_hash(cases),
+                  matrix=[dict(case=k, expected=expected(k), baseline=old[k], candidate=new[k])
+                          for k in cases])
+    return request, report, source
+
+
+def demonstrate(directory: Path):
+    request, report, source = review_refactor()
+    local, witness = directory / "registry.db", directory / "witness.db"
+    backup, current = directory / "old.db", directory / "current.db"
+    owner = SQLiteRegistry.create(local, witness, request.controls)
+    expiry = int(time.time()) + 600
+    owner.issue(request, report, expires_at=expiry)
+    # All connections are closed between steps in this single-client demo.
+    shutil.copyfile(local, backup)
+    if not owner.revoke(request.grant):
+        raise RuntimeError("expected an active grant")
+    head = owner.checkpoint()
+    shutil.copyfile(local, current)
+    print("Owner revoked the unused grant. The control generation stayed the same.")
+
+    shutil.copyfile(backup, local)
+    try:
+        SQLiteRegistry(local, witness, head)
+    except Hold as exc:
+        print("Restored the older registry -> HOLD:", exc)
+    else:
+        raise RuntimeError("stale registry accepted")
+
+    shutil.copyfile(current, local)
+    target = SQLiteRegistry(local, witness, head)
+    if target.stage(request, source) != Result.DENIED:
+        raise RuntimeError("revocation lost")
+    print("Restored the matching registry -> DENIED. The revocation survived.")
+
+    fresh = replace(request, operation="operation-2", grant="grant-2")
+    target.issue(fresh, report, expires_at=expiry)
+    if target.stage(fresh, source) != Result.COMMITTED:
+        raise RuntimeError("expected a successful stage")
+    print("Owner issued a new grant -> COMMITTED to the local staging table.")
+    if target.lookup(fresh) != Result.PRIOR_RECEIPT or target.staged(fresh.target) != source:
+        raise RuntimeError("missing receipt or wrong target bytes")
+    print("Lost reply -> PRIOR_RECEIPT. The target still holds the reviewed bytes.")
+
+
+if __name__ == "__main__":
+    with TemporaryDirectory() as tmp:
+        demonstrate(Path(tmp))

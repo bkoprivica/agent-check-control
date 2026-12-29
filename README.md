@@ -12,6 +12,10 @@
 
 **Coming from the Medium article?** Use [the five-case commit](https://github.com/bkoprivica/agent-check-control/tree/4aba34be5964f2b68b45e2038ab563715b982229). Version 0.2 adds a sixth case, so the default proposal now fails on three examples.
 
+## Try the v0.3 recovery experiment
+
+On `dev/v0.3`, run `python -m control.recovery_demo` from a clean checkout. Revoke an unused staging grant, restore an older copy and see what evidence stops it. The [recovery experiment](docs/recovery.md) stages bytes in a temporary SQLite database. It requires no credentials, cluster or deployment. The existing reviewer and Action still report eligibility only.
+
 ## Try the three proposals
 
 Use Python 3.11–3.14. The local demo and reports use only the standard library. The examples are fixed proposals, so you need no model or API key. Run these commands separately. The first two reviews deliberately exit nonzero.
