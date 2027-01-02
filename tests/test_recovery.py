@@ -33,6 +33,100 @@ class RecoveryTests(RegistryFixture):
         self.assertEqual(target.stage(REQUEST, SOURCE), Result.DENIED)
         self.assertIsNone(target.staged(REQUEST.target))
 
+    def test_declared_disaster_survives_restart_and_requires_new_owner_grant(self):
+        second = replace(REQUEST, operation="op2", grant="grant2")
+        self.issue(second)
+        epoch = self.registry.declare_disaster(expected=self.registry.checkpoint())
+        self.assertEqual(epoch, 1)
+        target = SQLiteRegistry(self.local, self.witness, self.registry.checkpoint())
+        state = target.recovery_state()
+        self.assertTrue(state.paused)
+        self.assertEqual(state.pending_grants, ("grant", "grant2"))
+        fresh = replace(REQUEST, recovery_epoch=epoch, grant="fresh")
+        with self.assertRaises(Hold):
+            self.registry.stage(REQUEST, SOURCE)  # Worker already running before the incident.
+        with self.assertRaises(Hold):
+            target.issue(fresh, evidence(fresh), expires_at=self.expiry)
+        with self.assertRaises(Hold):
+            target.activate(CONTROLS, expected_generation=1, recovery_epoch=epoch)
+        with self.assertRaises(Hold):
+            target.declare_disaster(expected=target.checkpoint())
+        with self.assertRaises(Hold):
+            target.reconcile(replace(REQUEST, target="production"), epoch=epoch)
+        self.assertEqual(target.recovery_state(), state)
+        self.assertEqual(target.reconcile(REQUEST, epoch=epoch), Result.MISSING)
+        with self.assertRaises(Hold):
+            target.resume(epoch=epoch)
+        self.assertFalse(target.revoke(second.grant))  # Cannot clear a pending operation this way.
+        self.assertEqual(target.reconcile(second, epoch=epoch), Result.MISSING)
+        target.resume(epoch=epoch)
+        self.assertFalse(target.recovery_state().paused)
+        for req in (REQUEST, second, fresh):
+            self.assertEqual(target.stage(req, SOURCE), Result.DENIED)
+        with self.assertRaises(Hold):
+            self.issue(replace(REQUEST, grant="queued-before-disaster"))
+        with self.assertRaises(ValueError):
+            self.issue(replace(REQUEST, recovery_epoch=epoch))  # Recycled grant ID.
+        self.assertIsNone(target.staged(REQUEST.target))
+        self.issue(fresh)
+        self.assertEqual(target.stage(fresh, SOURCE), Result.COMMITTED)
+        self.assertEqual(target.stage(fresh, SOURCE), Result.PRIOR_RECEIPT)
+
+    def test_completed_operation_survives_disaster_without_replay(self):
+        self.assertEqual(self.registry.stage(REQUEST, SOURCE), Result.COMMITTED)
+        epoch = self.registry.declare_disaster(expected=self.registry.checkpoint())
+        before = self.registry.checkpoint()
+        self.assertEqual(self.registry.reconcile(REQUEST, epoch=epoch), Result.PRIOR_RECEIPT)
+        self.assertEqual(self.registry.reconcile(replace(REQUEST, actor="other"), epoch=epoch),
+                         Result.CONFLICT)
+        self.assertEqual(self.registry.stage(REQUEST, SOURCE), Result.PRIOR_RECEIPT)
+        self.assertEqual(self.registry.checkpoint(), before)
+        self.registry.resume(epoch=epoch)
+        with self.assertRaises(ValueError):
+            self.issue(replace(REQUEST, recovery_epoch=epoch, grant="fresh"))
+        self.assertEqual(self.registry.staged(REQUEST.target), SOURCE)
+        self.assertEqual(self.registry.lookup(REQUEST), Result.PRIOR_RECEIPT)
+
+    def test_old_epoch_cannot_end_a_later_disaster_or_authorize_new_work(self):
+        first = self.registry.declare_disaster(expected=self.old)
+        self.registry.reconcile(REQUEST, epoch=first)
+        self.registry.resume(epoch=first)
+        second = self.registry.declare_disaster(expected=self.registry.checkpoint())
+        self.assertEqual(second, first + 1)
+        with self.assertRaises(Hold):
+            self.registry.resume(epoch=first)
+        self.registry.resume(epoch=second)
+        with self.assertRaises(Hold):
+            self.issue(replace(REQUEST, recovery_epoch=first, grant="late"))
+        with self.assertRaises(Hold):
+            self.registry.activate(CONTROLS, expected_generation=1, recovery_epoch=first)
+        with self.assertRaises(ValueError):
+            replace(REQUEST, recovery_epoch=True)
+        self.assertEqual(self.registry.activate(CONTROLS, expected_generation=1,
+                                                recovery_epoch=second), 2)
+
+    def test_recovery_requires_verified_state_even_when_both_files_are_restored(self):
+        self.registry.declare_disaster(expected=self.old)
+        latest = self.registry.checkpoint()
+        shutil.copyfile(self.old_db, self.local)
+        shutil.copyfile(self.old_head, self.witness)
+        with self.assertRaises(Hold):
+            SQLiteRegistry(self.local, self.witness, latest)
+        with self.assertRaises(Hold):
+            self.registry.reconcile(REQUEST, epoch=1)
+        with self.assertRaises(Hold):
+            self.registry.resume(epoch=1)
+
+    def test_barrier_is_atomic_even_when_suspension_is_interrupted(self):
+        with closing(sqlite3.connect(self.local)) as db:
+            db.execute("""CREATE TRIGGER fail BEFORE UPDATE ON grants
+                          BEGIN SELECT RAISE(ABORT, 'interrupted'); END""")
+        with self.assertRaises(Hold):
+            self.registry.declare_disaster(expected=self.old)
+        self.assertEqual(self.registry.checkpoint(), self.old)
+        self.assertEqual(self.registry.recovery_state().epoch, 0)
+        self.assertFalse(self.registry.recovery_state().paused)
+
     def test_stale_survivor_cannot_override_retained_evidence(self):
         self.registry.revoke(REQUEST.grant)
         latest = self.registry.checkpoint()
@@ -189,6 +283,26 @@ class RecoveryTests(RegistryFixture):
     def test_revocation_serializes_first(self):
         self.assertEqual(self.race(self.revoke, self.stage), (True, Result.DENIED))
         self.assertIsNone(self.registry.staged(REQUEST.target))
+
+    def test_disaster_serializes_before_staging(self):
+        def declare():
+            return self.registry.declare_disaster(expected=self.old)
+
+        def held():
+            with self.assertRaises(Hold):
+                self.stage()
+
+        self.assertEqual(self.race(declare, held), (1, None))
+        self.assertIsNone(self.registry.staged(REQUEST.target))
+
+    def test_commit_first_requires_a_new_checkpoint_to_declare_disaster(self):
+        def stale():
+            with self.assertRaises(Hold):
+                self.registry.declare_disaster(expected=self.old)
+
+        self.assertEqual(self.race(self.stage, stale), (Result.COMMITTED, None))
+        epoch = self.registry.declare_disaster(expected=self.registry.checkpoint())
+        self.assertEqual(self.registry.reconcile(REQUEST, epoch=epoch), Result.PRIOR_RECEIPT)
 
     def test_stage_serializes_first(self):
         self.assertEqual(self.race(self.stage, self.revoke), (Result.COMMITTED, False))

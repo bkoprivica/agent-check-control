@@ -15,10 +15,13 @@ from control.authority import Controls, Hold, Request, Result
 _SCHEMA = (
     """CREATE TABLE policy (
         slot INTEGER PRIMARY KEY CHECK(slot=1), lineage TEXT NOT NULL,
-        revision INTEGER NOT NULL, generation INTEGER NOT NULL, controls TEXT NOT NULL)""",
+        revision INTEGER NOT NULL, generation INTEGER NOT NULL, controls TEXT NOT NULL,
+        recovery_epoch INTEGER NOT NULL, paused INTEGER NOT NULL CHECK(paused IN (0,1)))""",
     """CREATE TABLE grants (
         id TEXT PRIMARY KEY, binding TEXT NOT NULL, expires INTEGER NOT NULL,
-        status TEXT NOT NULL CHECK(status IN ('active','revoked','used')))""",
+        operation TEXT NOT NULL,
+        status TEXT NOT NULL CHECK(status IN ('active','suspended','revoked','used')))""",
+    "CREATE UNIQUE INDEX live_operation ON grants(operation) WHERE status='active'",
     "CREATE TABLE receipts (operation TEXT PRIMARY KEY, binding TEXT NOT NULL)",
     "CREATE TABLE staged (target TEXT PRIMARY KEY, operation TEXT NOT NULL, source BLOB NOT NULL)",
     """CREATE TABLE witness.head (
@@ -38,6 +41,13 @@ class Checkpoint:
     digest: str
 
 
+@dataclass(frozen=True)
+class RecoveryState:
+    epoch: int
+    paused: bool
+    pending_grants: tuple[str, ...]
+
+
 def retained_checkpoint(witness) -> Checkpoint:
     """Read a known surviving witness. Its provenance must be established separately."""
     try:
@@ -53,7 +63,8 @@ def retained_checkpoint(witness) -> Checkpoint:
 
 def _checkpoint(db):
     # Small demonstration only. Include revocations, receipts and actual staged bytes.
-    policy = db.execute("SELECT * FROM policy WHERE slot=1").fetchone()
+    policy = db.execute("""SELECT slot, lineage, revision, generation, controls,
+                                  recovery_epoch, paused FROM policy WHERE slot=1""").fetchone()
     if not policy:
         raise Hold("missing policy")
     state = [policy, db.execute("SELECT * FROM grants ORDER BY id").fetchall(),
@@ -101,7 +112,7 @@ class SQLiteRegistry:
         with _writer(local, witness) as db:
             for statement in _SCHEMA:
                 db.execute(statement)
-            db.execute("INSERT INTO policy VALUES (1,?,0,1,?)",
+            db.execute("INSERT INTO policy VALUES (1,?,0,1,?,0,0)",
                        (uuid.uuid4().hex, _encode(controls)))
             head = _checkpoint(db)
             db.execute("INSERT INTO witness.head VALUES (1,?,?,?)", astuple(head))
@@ -141,10 +152,65 @@ class SQLiteRegistry:
         with self._transaction():
             return self._floor
 
-    def activate(self, controls: Controls, *, expected_generation: int) -> int:
+    @staticmethod
+    def _require_phase(db, epoch, *, paused):
+        current, stopped = db.execute(
+            "SELECT recovery_epoch, paused FROM policy WHERE slot=1"
+        ).fetchone()
+        if type(epoch) is not int or epoch != current or stopped != paused:
+            raise Hold("wrong recovery epoch or phase")
+
+    def declare_disaster(self, *, expected: Checkpoint) -> int:
+        """Owner operation on verified state. A restart alone is not a disaster."""
+        with self._transaction() as db:
+            if expected != self._floor:
+                raise Hold("state changed before the recovery barrier")
+            changed = db.execute("""UPDATE policy SET recovery_epoch=recovery_epoch+1, paused=1
+                                    WHERE slot=1 AND paused=0""")
+            if changed.rowcount != 1:
+                raise Hold("recovery already in progress")
+            db.execute("UPDATE grants SET status='suspended' WHERE status='active'")
+            return db.execute("SELECT recovery_epoch FROM policy WHERE slot=1").fetchone()[0]
+
+    def recovery_state(self) -> RecoveryState:
+        with self._transaction() as db:
+            epoch, paused = db.execute(
+                "SELECT recovery_epoch, paused FROM policy WHERE slot=1"
+            ).fetchone()
+            pending = tuple(row[0] for row in db.execute(
+                "SELECT id FROM grants WHERE status='suspended' ORDER BY id"))
+            return RecoveryState(epoch, bool(paused), pending)
+
+    def reconcile(self, request: Request, *, epoch: int) -> Result:
+        """Resolve one operation using this local target's complete, atomic receipts."""
+        with self._transaction() as db:
+            self._require_phase(db, epoch, paused=True)
+            prior = self._receipt(db, request)
+            if prior != Result.MISSING:
+                return prior
+            # Only this target writes the effect and receipt in the same transaction.
+            # A missing local receipt says nothing about an independent deployment.
+            changed = db.execute("""UPDATE grants SET status='revoked'
+                                    WHERE id=? AND binding=? AND status='suspended'""",
+                                 (request.grant, _encode(request)))
+            if changed.rowcount != 1:
+                raise Hold("no matching suspended grant")
+            return Result.MISSING
+
+    def resume(self, *, epoch: int) -> None:
+        """The owner may resume issuance after reconciliation. No grant is renewed."""
+        with self._transaction() as db:
+            self._require_phase(db, epoch, paused=True)
+            if db.execute("SELECT 1 FROM grants WHERE status='suspended'").fetchone():
+                raise Hold("unresolved operations")
+            db.execute("UPDATE policy SET paused=0 WHERE slot=1")
+
+    def activate(self, controls: Controls, *, expected_generation: int,
+                 recovery_epoch: int = 0) -> int:
         if not isinstance(controls, Controls) or type(expected_generation) is not int:
             raise ValueError("invalid activation")
         with self._transaction() as db:
+            self._require_phase(db, recovery_epoch, paused=False)
             changed = db.execute("""UPDATE policy SET generation=generation+1, controls=?
                                     WHERE slot=1 AND generation=?""",
                                  (_encode(controls), expected_generation))
@@ -158,13 +224,18 @@ class SQLiteRegistry:
         if type(expires_at) is not int or not 0 < expires_at < 2**63:
             raise ValueError("invalid expiration")
         with self._transaction() as db:
+            self._require_phase(db, request.recovery_epoch, paused=False)
             active = db.execute("SELECT generation, controls FROM policy WHERE slot=1").fetchone()
             if active != (request.generation, _encode(request.controls)) or time.time() >= expires_at:
                 raise ValueError("inactive controls or expired grant")
             if db.execute("SELECT 1 FROM grants WHERE id=?", (request.grant,)).fetchone():
                 raise ValueError("grant ID already issued")
-            db.execute("INSERT INTO grants VALUES (?,?,?,'active')",
-                       (request.grant, _encode(request), expires_at))
+            if (self._receipt(db, request) != Result.MISSING
+                    or db.execute("SELECT 1 FROM grants WHERE operation=? AND status='active'",
+                                  (request.operation,)).fetchone()):
+                raise ValueError("operation already committed or authorized")
+            db.execute("INSERT INTO grants VALUES (?,?,?,?,'active')",
+                       (request.grant, _encode(request), expires_at, request.operation))
 
     def revoke(self, grant: str) -> bool:
         with self._transaction() as db:
@@ -195,6 +266,8 @@ class SQLiteRegistry:
             prior = self._receipt(db, request)
             if prior != Result.MISSING:
                 return prior
+            if db.execute("SELECT paused FROM policy WHERE slot=1").fetchone()[0]:
+                raise Hold("recovery in progress")
 
             binding = _encode(request)
             # Check expiry at the conditional write, after acquiring the writer lock.
@@ -202,8 +275,10 @@ class SQLiteRegistry:
                 UPDATE grants SET status='used'
                  WHERE id=? AND binding=? AND status='active'
                    AND expires > CAST(strftime('%s','now') AS INTEGER)
-                   AND EXISTS (SELECT 1 FROM policy WHERE slot=1 AND generation=? AND controls=?)
-            """, (request.grant, binding, request.generation, _encode(request.controls)))
+                   AND EXISTS (SELECT 1 FROM policy WHERE slot=1 AND generation=? AND controls=?
+                               AND recovery_epoch=? AND paused=0)
+            """, (request.grant, binding, request.generation, _encode(request.controls),
+                  request.recovery_epoch))
             if consumed.rowcount != 1:
                 return Result.DENIED
             db.execute("""INSERT INTO staged VALUES (?,?,?)

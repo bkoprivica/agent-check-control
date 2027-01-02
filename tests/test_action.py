@@ -1,6 +1,7 @@
 """Create separate Git repositories. Run real Docker workers when REFEREE_DOCKER=1."""
 
 from contextlib import contextmanager, redirect_stdout
+from copy import deepcopy
 from dataclasses import replace
 from hashlib import sha256
 import io
@@ -18,6 +19,8 @@ from unittest.mock import patch
 from control import action, digest
 from control.authority import Controls, Request, Result
 from control.mutations import ARTICLE_DIGEST, SIXTH
+from control.relations import plan
+from control.review import verified_cases
 from control.sqlite_registry import SQLiteRegistry
 from harness.runner import HERE, reference_set_hash
 
@@ -76,6 +79,38 @@ class Consumer(unittest.TestCase):
                 self.assertEqual(report["candidate_sha"], sha)
                 self.assertEqual(report["controls_sha"], self.env["REFEREE_REVISION"])
                 self.assertEqual(len(report["matrix"]), 6)
+
+    def test_bundled_action_and_owner_check_the_same_relation_evidence(self):
+        cases = verified_cases()
+        _, pairs = plan(cases)
+        with self.local_worker():
+            self.commit("asymmetric")
+            wrong = action.evaluate(self.env)
+            self.assertEqual(wrong["decision"], "needs_review")
+            self.assertIn("candidate hotfix", wrong["violations"][0])
+            self.assertEqual(len(wrong["matrix"]), 6)
+            sha = self.commit()
+            report = action.evaluate(self.env)
+        self.assertEqual(report["schema"], 2)
+        reviewer = self.env["REFEREE_REVISION"]
+        controls = Controls(reviewer, reviewer, sha256((HERE / action.CHECK).read_bytes()).hexdigest(),
+                            reference_set_hash(cases), action.IMAGE, tuple(sorted(cases)), pairs)
+        source = Path("gate.py").read_bytes()
+        req = Request("op", "grant", "worker", "owner", "org/project", "stage", 1, controls,
+                      sha, "gate.py", sha256(source).hexdigest())
+        req.verify_report(report)
+        for bad in ({"schema": 1}, {"relations": []}, {"violations": ["failed"]},
+                    {"coverage_gaps": []}, {"relations": report["relations"][::-1]}):
+            with self.assertRaises(ValueError):
+                req.verify_report(report | bad)
+        for key, value in (("candidate", False), ("baseline", False), ("candidate", 1),
+                           ("rule", "other")):
+            altered = deepcopy(report)
+            row = next(r for r in altered["relations"] if r["rule"] == "hotfix"
+                       and r["seed"] == "known_pass/approved_hotfix.json")
+            row[key] = value
+            with self.assertRaises(ValueError):
+                req.verify_report(altered)
 
     def custom(self):
         root = Path("referee")
@@ -235,7 +270,7 @@ class Consumer(unittest.TestCase):
     @unittest.skipUnless(os.getenv("REFEREE_DOCKER") == "1", "requires the Docker runtime")
     def test_container_consumer(self):
         for example, decision in (("safe", "approved"), ("strict", "needs_review"),
-                                  ("candidate", "rejected")):
+                                  ("asymmetric", "needs_review"), ("candidate", "rejected")):
             self.commit(example)
             report = action.evaluate(self.env)
             self.assertEqual(report["decision"], decision, report)

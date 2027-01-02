@@ -166,9 +166,17 @@ class ChangedFiles(unittest.TestCase):
                 self.good.write_text(content, encoding="utf-8")
                 self.assertEqual(cli("--print-hash", cwd=self.root).returncode, 3)
 
-    def test_wrong_label_with_updated_digest(self):
+    def test_contradictory_same_major_labels_even_with_updated_digest(self):
         data = runner.read_json(self.good)
         self.good.write_text(json.dumps(dict(data, approvals=[])), encoding="utf-8")
+        digest = cli("--print-hash", cwd=self.root).stdout.strip()
+        self.manifest.write_text(json.dumps({"reference_set_hash": digest}), encoding="utf-8")
+        self.blocked()
+
+    def test_wrong_label_with_updated_digest(self):
+        # No other seed has major 2, so only execution exposes this wrong label.
+        data = runner.read_json(self.good)
+        self.good.write_text(json.dumps(dict(data, version="2.0.0", approvals=[])), encoding="utf-8")
         digest = cli("--print-hash", cwd=self.root).stdout.strip()
         self.manifest.write_text(json.dumps({"reference_set_hash": digest}), encoding="utf-8")
         result = cli(SAFE, cwd=self.root)

@@ -21,6 +21,7 @@ REQUEST = Request("op", "grant", "worker", "owner", "org/repo", "staging", 1, CO
 def evidence(request=REQUEST):
     report = asdict(request.controls)
     cases = report.pop("cases")
+    report.pop("pairs")  # This fixture models a schema-1 consumer.
     report.update(schema=1, decision="approved", candidate_sha=request.candidate_sha,
                   candidate_path=request.candidate_path, candidate_sha256=request.candidate_sha256,
                   matrix=[dict(case=k, expected=v, baseline=v, candidate=v)
@@ -84,7 +85,8 @@ class OwnerTests(RegistryFixture):
         for field, new in (("actor", "other"), ("principal", "team"), ("target", "production"),
                            ("repository", "org/other"), ("grant", "new"), ("operation", "new"),
                            ("candidate_sha", "f" * 40), ("candidate_path", "other.py"),
-                           ("generation", 2), ("controls", replace(CONTROLS, image="other"))):
+                           ("generation", 2), ("recovery_epoch", 1),
+                           ("controls", replace(CONTROLS, image="other"))):
             with self.subTest(field=field):
                 changed = replace(REQUEST, **{field: new})
                 self.assertEqual(self.registry.stage(changed, SOURCE), Result.DENIED)

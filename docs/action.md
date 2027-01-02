@@ -53,6 +53,10 @@ Omitting `controls-sha` selects the bundled release policy. Use a literal review
 
 ## Outputs and promotion
 
+On `dev/v0.3`, the bundled release policy runs [metamorphic checks](release-policy.md#scenario-7) in the same two workers. Schema 2 keeps the six labelled rows in `matrix`. Each `relations` row identifies a rule, seed, follow-up input and both follow-up decisions. The seed decisions come from the matrix. `coverage_gaps` lists generated input identifiers. `violations` must be empty for approval. The owner pins the pair plan from the trusted reviewer and fixtures before accepting this evidence.
+
+The published v0.2 pin and custom `controls-sha` policies retain schema 1. Custom policies can have entirely different inputs and rules. The release-specific transformations never run on those controls.
+
 | Output | Meaning |
 | --- | --- |
 | `decision` | `approved`, `rejected`, `needs_review`, `tampered` or `error` |

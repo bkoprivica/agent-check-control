@@ -13,7 +13,8 @@ import uuid
 if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from control.review import classify, verified_cases
+from control.relations import plan
+from control.review import compare, verified_cases
 from harness.runner import HERE, expected, reference_set_hash, unique_keys
 
 IMAGE = "python@sha256:1cbf5090b131eace73aff87e4e5d3d27900ee5ffbe8d61fa2ede4bd6e231c7cf"
@@ -128,6 +129,10 @@ def evaluate(env):
         stage = "controls"
         rev = env.get("REFEREE_CONTROLS", "")
         cases, baseline = controls(rev)
+        # A caller's JSON policy need not describe releases or even have versions.
+        inputs, pairs = (cases, ()) if rev else plan(cases)
+        if pairs:
+            report["schema"] = 2
         report.update(controls_sha=rev or reviewer, fixture_digest=reference_set_hash(cases),
                       baseline_sha256=hashlib.sha256(baseline.encode()).hexdigest())
         stage = "candidate"
@@ -139,16 +144,12 @@ def evaluate(env):
         stage = "image"
         subprocess.run(["docker", "pull", IMAGE], check=True, timeout=120, capture_output=True)
         stage = "baseline"
-        old = isolated(baseline, cases)
-        if set(old) != set(cases):
+        old = isolated(baseline, inputs)
+        if set(old) != set(inputs):
             raise ValueError("incomplete baseline")
         stage = "proposal"
-        new = isolated(source, cases)
-        if set(cases) != set(new):
-            raise ValueError("incomplete results")
-        report["matrix"] = [dict(case=k, expected=expected(k), baseline=old[k], candidate=new[k])
-                            for k in cases]
-        report["decision"] = classify(old, new, emit=lambda _: None)
+        new = isolated(source, inputs)
+        report.update(compare(cases, pairs, old, new))
     except (OSError, ValueError, KeyError, RecursionError, subprocess.SubprocessError) as exc:
         report.update(decision="tampered" if stage == "controls" else "error",
                       failed_stage=stage, reason=type(exc).__name__)
@@ -169,6 +170,11 @@ def publish(report, env):
             print("\n| Case | Expected | Baseline | Candidate |\n|---|---|---|---|", file=out)
             for row in report["matrix"]:
                 print("| {case} | {expected} | {baseline} | {candidate} |".format(**row), file=out)
+        if "relations" in report:
+            print(f"\n{len(report['relations'])} relation pairs, "
+                  f"{len(report['coverage_gaps'])} unlabelled probes.", file=out)
+            for message in report["violations"]:
+                print(f"- {message}", file=out)
     with open(env["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
         for key in ("candidate_sha", "controls_sha", "fixture_digest"):
             print(f"{key.replace('_', '-')}={report.get(key, '')}", file=out)

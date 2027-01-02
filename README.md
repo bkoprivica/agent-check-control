@@ -12,9 +12,26 @@
 
 **Coming from the Medium article?** Use [the five-case commit](https://github.com/bkoprivica/agent-check-control/tree/4aba34be5964f2b68b45e2038ab563715b982229). Version 0.2 adds a sixth case, so the default proposal now fails on three examples.
 
-## Try the v0.3 recovery experiment
+## Try the v0.3 experiments on the development branch
 
-On `dev/v0.3`, run `python -m control.recovery_demo` from a clean checkout. Revoke an unused staging grant, restore an older copy and see what evidence stops it. The [recovery experiment](docs/recovery.md) stages bytes in a temporary SQLite database. It requires no credentials, cluster or deployment. The existing reviewer and Action still report eligibility only.
+Use a clean, trusted checkout of `dev/v0.3` with Python 3.11–3.14 and Git. These experiments run offline. The published v0.2 Action pin below still runs the original six-case review.
+
+**Can a patch pass every labelled example and still change the rule?** The [asymmetric proposal](harness/checks/release_gate_asymmetric.py) requires two approvals for ordinary releases and one for hotfixes. The first command deliberately exits 2.
+
+```bash
+python -m control.review release_gate_asymmetric.py
+python -m control.review --show-gaps
+```
+
+All six rows agree. Switch only the hotfix flag on version 1.4.4 with one approval and the proposal changes its answer. The [metamorphic checks](docs/release-policy.md#scenario-7) report `needs_review`. The owner still decides which examples to label.
+
+**Can recovery revive permission?** Run the [recovery experiment](docs/recovery.md) in a temporary SQLite database.
+
+```bash
+python -m control.recovery_demo
+```
+
+Watch an obsolete restore stop, a completed operation return its receipt and a valid unused grant lose its authority after a declared disaster. Only a fresh owner grant can stage the pending operation. The target is a local table. No deployment takes place.
 
 ## Try the three proposals
 
